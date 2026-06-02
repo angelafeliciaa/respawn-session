@@ -32,7 +32,7 @@ Or try it without installing:
 npx respawn-session init
 ```
 
-Requires Bun 1.0+. GitHub CLI is only needed for PR resume, such as `respawn 517`.
+Runs on Node 18+ (no Bun required at runtime). GitHub CLI is only needed for PR resume, such as `respawn 517`.
 
 ## Usage
 
@@ -96,6 +96,8 @@ respawn link owner/repo             # write those links into the local index
 
 It does not upload transcripts, write PR comments, use gists, or phone home. To move sessions to another machine, copy or sync those two paths.
 
+Stored transcripts are written with restrictive permissions (`0600` files in a `0700` directory). They are saved verbatim, so a transcript copy is only as sensitive as the original agent session it came from — respawn never makes it more widely readable than the directory it stores it in.
+
 ## How It Works
 
 `respawn save` finds the active Claude Code or Codex transcript, copies it locally, and records repo, branch, commit SHA, agent, session id, and PR number when available.
@@ -115,6 +117,8 @@ If a PR branch is gone and the saved session has a SHA, `respawn` creates `respa
 ```sh
 bun test
 bun run typecheck
+bun run build   # bundle src/ into dist/cli.mjs (the published, node-runnable entry)
+bun src/bin.ts <args>   # run the CLI from source during development
 ```
 
 MIT License.

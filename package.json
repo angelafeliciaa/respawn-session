@@ -4,10 +4,10 @@
   "description": "Resume Claude Code and Codex sessions by branch or PR.",
   "type": "module",
   "bin": {
-    "respawn": "src/cli.ts"
+    "respawn": "dist/cli.mjs"
   },
   "files": [
-    "src",
+    "dist",
     "README.md",
     "LICENSE"
   ],
@@ -18,10 +18,12 @@
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "bun build --target=node --outfile dist/cli.mjs src/bin.ts",
+    "prepare": "bun run build"
   },
   "engines": {
-    "bun": ">=1.0.0"
+    "node": ">=18"
   },
   "devDependencies": {
     "@types/bun": "latest",

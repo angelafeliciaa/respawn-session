@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+import { spawn } from "node:child_process";
 import { initRespawn } from "./commands/init";
 import { autosaveSession } from "./commands/autosave";
 import { importSessions } from "./commands/import";
@@ -62,7 +62,7 @@ export function route(args: string[]): Route {
   return parseBranchRoute(command, repo);
 }
 
-export async function main(args = Bun.argv.slice(2)): Promise<void> {
+export async function main(args = process.argv.slice(2)): Promise<void> {
   const selected = route(args);
   if (selected.name === "help") {
     console.log(helpText());
@@ -113,12 +113,12 @@ export async function main(args = Bun.argv.slice(2)): Promise<void> {
       ? await resumePrSession(selected.prRef, { repo: selected.repo })
       : await resumeSession(selected.branch, { repo: selected.repo });
   const [cmd, ...cmdArgs] = result.command;
-  const proc = Bun.spawn([cmd, ...cmdArgs], {
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+  const exitCode = await new Promise<number>((resolve) => {
+    const proc = spawn(cmd, cmdArgs, { stdio: "inherit" });
+    proc.on("error", () => resolve(1));
+    proc.on("exit", (code) => resolve(code ?? 0));
   });
-  process.exit(await proc.exited);
+  process.exit(exitCode);
 }
 
 export function helpText(): string {
@@ -171,11 +171,4 @@ function parseBranchRoute(value: string, repo?: string): Route {
     return { name: "resume", repo: qualified[1], branch: qualified[2] };
   }
   return { name: "resume", branch: value, repo };
-}
-
-if (import.meta.main) {
-  main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
-  });
 }
