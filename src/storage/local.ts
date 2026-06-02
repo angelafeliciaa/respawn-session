@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -14,8 +14,8 @@ export async function saveTranscript(
   const content = await readFile(transcriptPath);
   const hash = createHash("sha256").update(content).digest("hex");
   const target = join(storeDir, `${hash}-${basename(transcriptPath)}`);
-  await mkdir(storeDir, { recursive: true });
-  await copyFile(transcriptPath, target);
+  await mkdir(storeDir, { recursive: true, mode: 0o700 });
+  await writeFile(target, content, { mode: 0o600 });
   return target;
 }
 
