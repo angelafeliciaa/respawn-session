@@ -1,8 +1,9 @@
-# Design: Semantic search + a local dashboard
+# Design: Hybrid (semantic + fuzzy) search + a local dashboard
 
 Status: proposal / discussion
-Scope: two related additions to `respawn` — semantic search over saved
-transcripts, and a local web dashboard to drive search and resume visually.
+Scope: two related additions to `respawn` — hybrid search over saved
+transcripts (semantic meaning + fuzzy keyword, blended), and a local web
+dashboard to drive search and resume visually.
 
 ## Why
 
@@ -11,7 +12,11 @@ number. `findLatestSession` and `findLatestPrSession` in `src/index-file.ts`
 filter on `repo + branch` or `repo + pr`. That is perfect when you remember the
 branch or the PR. It is useless when you only remember the *topic* — "the
 session where I fixed the flaky auth retry" — but not which branch or PR it
-lived on.
+lived on. And even when you reach for words, you reach for the *wrong* ones —
+you type "auth retry bug" for a session that only ever said "login token kept
+expiring on 401." Pure keyword search misses that; pure meaning search misses
+exact tokens like an error code or a SHA. So we want **both, blended** — that
+is the design here.
 
 We already save the **full transcript** locally (`src/storage/local.ts`,
 under `~/.respawn/transcripts/`) plus rich metadata per session
@@ -28,7 +33,15 @@ material for content search is already on disk. We are one index away from
   README ("does not upload transcripts ... or phone home") stays true by
   default. See the embedder section for the one opt-in exception.
 
-## Feature 1 — Semantic search
+## Feature 1 — Hybrid search
+
+**Hybrid from the start.** Every query runs through *both* a semantic ranker
+(embeddings, for meaning/synonyms/paraphrase) and a fuzzy keyword ranker (for
+exact tokens — error codes, SHAs, function names, branch fragments), and the
+two result lists are fused into one ranking. This is not semantic-only with
+fuzzy bolted on later; both are v1, because the common failure mode is typing a
+synonym of a word that *is* in the transcript — semantic catches the synonym,
+fuzzy catches the literal hit, and fusion surfaces whichever is right.
 
 ### Surface (both)
 
@@ -36,11 +49,11 @@ material for content search is already on disk. We are one index away from
    returns a ranked list of sessions with a short matched snippet, score, and
    the branch/PR/agent/date for each. This is the explicit, predictable entry
    point.
-2. **Semantic fallback on bare `respawn <arg>`** — when `<arg>` matches no
-   branch and no PR in the index, instead of failing, fall back to a semantic
-   search and show the top matches so the user can pick one to resume. This
-   makes the existing command "do the right thing" when you typed a topic
-   instead of a branch.
+2. **Hybrid fallback on bare `respawn <arg>`** — when `<arg>` matches no branch
+   and no PR in the index, instead of failing, fall back to a hybrid search and
+   show the top matches so the user can pick one to resume. This makes the
+   existing command "do the right thing" when you typed a topic (or a synonym
+   of a word in the transcript) instead of a branch.
 
 The fallback must be clearly labelled in output ("no branch/PR matched —
 showing closest sessions by topic") so it never silently resumes the wrong
@@ -54,14 +67,26 @@ written, compute embeddings for the transcript and store them keyed by
 each chunk gets a vector. We keep the best-scoring chunk per session at query
 time, and surface that chunk as the snippet.
 
-At **query time**, embed the query string with the same model, score the query
-vector against stored chunk vectors with cosine similarity, rank sessions by
-their best chunk, and return the top N.
+At **query time**, two rankers run over the same chunks:
+
+- **Semantic ranker** — embed the query with the same model, score the query
+  vector against stored chunk vectors with cosine similarity.
+- **Fuzzy/keyword ranker** — score the query tokens against the chunk text
+  (BM25-style or a fuzzy matcher such as `fuse.js`). No model, no embeddings
+  needed; runs on the raw chunk text we already store.
+
+The two ranked lists are **fused** into one. Default: **reciprocal rank fusion
+(RRF)** — robust, scale-free, no score-normalization tuning, and it does not
+care that cosine scores and BM25 scores live on different scales. A weight knob
+(lean semantic vs lean keyword) can come later; RRF is a good default with no
+tuning. Sessions are ranked by their best fused chunk, and that chunk is the
+snippet we surface.
 
 At this scale (hundreds to low thousands of sessions) a brute-force in-memory
-cosine scan is well under ~50ms and needs **no vector database** and no daemon.
-If the corpus ever grows past that, the storage interface below leaves room to
-swap in `sqlite-vec` without touching callers.
+cosine scan plus an in-memory keyword pass is well under ~50ms combined and
+needs **no vector database** and no daemon. If the corpus ever grows past that,
+the storage interface below leaves room to swap in `sqlite-vec` (and SQLite FTS
+for the keyword side) without touching callers.
 
 ### Storage
 
@@ -85,6 +110,10 @@ it and tells the user to run a reindex rather than returning garbage rankings.
   => Promise<number[][]>`, plus `id` and `dim`. (See "Embedder" below.)
 - `src/search/index-embeddings.ts` — read/write the embeddings store; chunking;
   cosine ranking. Mirrors the shape of `src/index-file.ts`.
+- `src/search/keyword.ts` — the fuzzy/keyword ranker over chunk text
+  (BM25-style or `fuse.js`). No model dependency.
+- `src/search/hybrid.ts` — runs both rankers and fuses them (RRF); the single
+  entry point `search` and `dashboard` both call.
 - `src/commands/search.ts` — the `respawn search` command.
 - `src/commands/reindex.ts` — `respawn reindex`, to embed transcripts that were
   saved before this feature existed (backfill) or after a model change.
@@ -154,20 +183,30 @@ before any frontend code is written.)
 
 ## Rollout / sequencing
 
-1. `Embedder` interface + `LocalEmbedder`, embeddings store, chunking + cosine.
-2. `respawn reindex` (backfill) and embed-on-save wiring.
-3. `respawn search` command.
-4. Semantic fallback on bare `respawn <arg>`.
-5. Opt-in remote embedder behind env var + README caveat.
-6. `respawn dashboard` over the now-stable search core.
+1. Chunking + keyword ranker (`src/search/keyword.ts`) over the transcripts we
+   already store — works with **zero** new heavy deps.
+2. `Embedder` interface + `LocalEmbedder`, embeddings store, cosine ranker.
+3. `src/search/hybrid.ts` — fuse the two (RRF). This is the v1 search core.
+4. `respawn reindex` (backfill embeddings) and embed-on-save wiring.
+5. `respawn search` command + semantic/hybrid fallback on bare `respawn <arg>`.
+6. Opt-in remote embedder behind env var + README caveat.
+7. `respawn dashboard` over the now-stable hybrid core.
 
-Each step is independently shippable and testable; the dashboard sits last
-because it is a view over a search core that should already be proven by CLI.
+Hybrid is the v1 target (steps 1–5 ship together), not a phased "semantic
+later." Steps 1–2 are ordered only so the keyword half — which needs no model —
+is provably working before the embedding half lands; the released feature does
+both. Because keyword ranking needs no embeddings, search **degrades
+gracefully**: if a session has no vectors yet (e.g. mid-backfill, or a model
+mismatch), it still ranks on keywords instead of disappearing. The dashboard
+sits last because it is a view over a search core that should already be proven
+by CLI.
 
 ## Open questions
 
 - Chunking granularity: per-message vs fixed-token sliding window — pick after
   measuring on real transcripts.
+- Fusion: RRF (default) vs a tunable semantic/keyword weight — start with RRF,
+  add a weight knob only if real queries need it.
 - Where the opt-in remote config lives (env var only vs a config file in
   `~/.respawn/`).
 - Whether `reindex` should run incrementally on each save or only on demand.
